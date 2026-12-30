@@ -1,0 +1,21 @@
+name: Feature request
+description: Suggest a feature or improvement for Bark Card
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+    validations:
+      required: true
+  - type: textarea
+    id: considerations
+    attributes:
+      label: Payment and security considerations
+      description: Describe any trade-offs for card provisioning, wallet access, limits, or settlement.

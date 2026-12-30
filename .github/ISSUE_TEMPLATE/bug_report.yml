@@ -1,0 +1,49 @@
+name: Bug report
+description: Report a bug in Bark Card
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Report security vulnerabilities [privately](https://github.com/jacksonsoftwareltd/bark-card/security/advisories/new).
+        Never post card keys, recovery phrases, tap URLs, wallet credentials, or `.state/` contents.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behaviour
+    validations:
+      required: true
+  - type: dropdown
+    id: network
+    attributes:
+      label: Network
+      options:
+        - regtest
+        - signet
+        - mainnet
+        - Unknown
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Version and environment
+      description: Include Bark Card version, operating system, and relevant card or terminal details.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs
+      description: Remove secrets, credentials, wallet data and tap URLs before sharing.
+      render: shell
