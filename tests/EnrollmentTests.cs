@@ -50,11 +50,14 @@ public class EnrollmentTests : IDisposable
         {
             var (encrypted, signature) = Sdm.Simulate(Convert.FromHexString(json.GetProperty("k1").GetString()!),
                 Convert.FromHexString(json.GetProperty("k2").GetString()!), identity, counter);
-            return store.Authorize(id, encrypted, signature);
+            return store.Authorize(id, encrypted, signature)?.Challenge;
         }
         if (sendUid) Assert.Null(Tap(new byte[7], 1));
         Assert.NotNull(Tap(uid, 1));
         Assert.Null(Tap(new byte[7], 2));
+
+        var wipePath = Enrollment.WriteWipeQr(store, id);
+        Assert.True(File.ReadAllBytes(wipePath).AsSpan(1, 3).SequenceEqual("PNG"u8));
     }
 
     private sealed class Clock : TimeProvider

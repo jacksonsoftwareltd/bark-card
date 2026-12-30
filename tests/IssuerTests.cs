@@ -42,9 +42,12 @@ public class IssuerTests
             {
                 attempts.Add((invoice, hash));
                 return timeout ? Task.FromException(new TimeoutException()) : Task.CompletedTask;
-            }, 0, clock);
+            }, BarkNetwork.Parse("regtest"), port: 0, rateLimitPerMinute: 0, clock: clock);
             await server.StartAsync();
             using var http = new HttpClient { BaseAddress = new Uri(server.Urls.Single()) };
+            var health = await http.GetFromJsonAsync<JsonElement>("/health");
+            Assert.Equal("ok", health.GetProperty("status").GetString());
+            Assert.Equal("regtest", health.GetProperty("network").GetString());
             var link = store.DemoUrl(http.BaseAddress.ToString().TrimEnd('/'));
             var response = await http.GetAsync(link);
             Assert.True(response.Headers.CacheControl?.NoStore);
@@ -65,10 +68,31 @@ public class IssuerTests
             Assert.Equal(timeout ? "ERROR" : "OK", await Submit(Invoice));
             Assert.Equal("ERROR", await Submit(Invoice));
             Assert.Equal((Invoice, Hash), Assert.Single(attempts));
-            var before = await store.ReconcileAsync(_ => Task.FromResult(false));
+            var before = await store.ReconcileAsync(_ => Task.FromResult(SendState.Pending));
             Assert.Equal(new CardStore.Total(timeout ? "pending" : "submitted", 1, 1500), Assert.Single(before));
-            var after = await store.ReconcileAsync(hash => Task.FromResult(hash == Hash));
+            var after = await store.ReconcileAsync(hash => Task.FromResult(hash == Hash ? SendState.Paid : SendState.Pending));
             Assert.Equal(new CardStore.Total("paid", 1, 1500), Assert.Single(after));
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
+    public async Task RateLimitReturns429WhenExceeded()
+    {
+        var directory = Directory.CreateTempSubdirectory();
+        try
+        {
+            var store = new CardStore(directory.FullName);
+            await using var server = Issuer.Create(store, "https://issuer.example", (_, _) => Task.CompletedTask,
+                port: 0, rateLimitPerMinute: 2);
+            await server.StartAsync();
+            using var http = new HttpClient { BaseAddress = new Uri(server.Urls.Single()) };
+            Assert.Equal(System.Net.HttpStatusCode.OK, (await http.GetAsync("/card/missing")).StatusCode);
+            Assert.Equal(System.Net.HttpStatusCode.OK, (await http.GetAsync("/card/missing")).StatusCode);
+            Assert.Equal(System.Net.HttpStatusCode.TooManyRequests, (await http.GetAsync("/card/missing")).StatusCode);
         }
         finally
         {

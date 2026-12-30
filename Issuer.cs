@@ -1,14 +1,12 @@
 using System.Net;
+using System.Threading.RateLimiting;
 using BTCPayServer.Lightning;
-using NBitcoin;
 
 namespace BarkCard;
 
 internal static class Issuer
 {
     public const string LocalOrigin = "http://127.0.0.1:18089";
-    private const long MinMsat = 1_000_000;
-    private const long MaxMsat = 5_000_000;
 
     public static string Origin(string? value, bool required = false)
     {
@@ -20,7 +18,7 @@ internal static class Issuer
         return uri.GetLeftPart(UriPartial.Authority);
     }
 
-    public static WebApplication LocalServer(int port, int bodyLimit)
+    public static WebApplication LocalServer(int port, int bodyLimit, int rateLimitPerMinute = 0)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -30,7 +28,25 @@ internal static class Issuer
             options.Limits.MaxRequestBodySize = bodyLimit;
             options.Limits.MaxRequestHeadersTotalSize = 8192;
         });
+        if (rateLimitPerMinute > 0)
+        {
+            builder.Services.AddRateLimiter(options =>
+            {
+                options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+                options.AddPolicy("card", context =>
+                {
+                    var key = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+                    return RateLimitPartition.GetFixedWindowLimiter(key, _ => new FixedWindowRateLimiterOptions
+                    {
+                        PermitLimit = rateLimitPerMinute,
+                        Window = TimeSpan.FromMinutes(1),
+                        QueueLimit = 0
+                    });
+                });
+            });
+        }
         var app = builder.Build();
+        if (rateLimitPerMinute > 0) app.UseRateLimiter();
         app.Use(async (context, next) =>
         {
             context.Response.Headers.CacheControl = "no-store";
@@ -41,34 +57,48 @@ internal static class Issuer
     }
 
     public static WebApplication Create(CardStore store, string origin, Func<string, string, Task> pay,
-        int port = 18089, TimeProvider? clock = null)
+        BarkNetwork? network = null, int port = 18089, long minSat = 1_000, long maxTxSat = 5_000,
+        long maxDaySat = 25_000, int rateLimitPerMinute = 30, TimeProvider? clock = null)
     {
-        var app = LocalServer(port, 0);
-        app.MapGet("/card/{id}", (string id, HttpRequest request) =>
+        var net = network ?? BarkNetwork.Parse("regtest");
+        var app = LocalServer(port, 0, rateLimitPerMinute);
+        app.MapGet("/health", () => Results.Json(new { status = "ok", network = net.Name }));
+
+        var cardRoute = app.MapGet("/card/{id}", (string id, HttpRequest request) =>
         {
-            var challenge = store.Authorize(id, request.Query["p"].ToString(), request.Query["c"].ToString());
-            if (challenge is null) return Error("Invalid or previously used tap");
+            var auth = store.Authorize(id, request.Query["p"].ToString(), request.Query["c"].ToString(),
+                maxTxSat, maxDaySat);
+            if (auth is null) return Error("Invalid, frozen, or previously used tap");
+            if (auth.MaxWithdrawableSat < minSat)
+                return Error($"Daily card limit reached (remaining {auth.MaxWithdrawableSat:N0} sats)");
             return Results.Json(new
             {
-                tag = "withdrawRequest", callback = origin + "/callback", k1 = challenge,
-                defaultDescription = "Bark Card regtest", minWithdrawable = MinMsat, maxWithdrawable = MaxMsat
+                tag = "withdrawRequest",
+                callback = origin + "/callback",
+                k1 = auth.Challenge,
+                defaultDescription = $"Bark Card ({net.Name})",
+                minWithdrawable = minSat * 1_000,
+                maxWithdrawable = auth.MaxWithdrawableSat * 1_000
             });
         });
-        app.MapGet("/callback", async (HttpRequest request) =>
+
+        var callbackRoute = app.MapGet("/callback", async (HttpRequest request) =>
         {
             var invoice = request.Query["pr"].ToString();
             var challenge = request.Query["k1"].ToString();
-            if (invoice.Length > 4096 || !invoice.StartsWith("lnbcrt", StringComparison.OrdinalIgnoreCase))
-                return Error("Regtest BOLT11 invoice required");
-            if (!BOLT11PaymentRequest.TryParse(invoice, out var decoded, Network.RegTest) ||
-                decoded is null || decoded.Prefix != "lnbcrt" || decoded.PaymentHash is null || !decoded.VerifySignature())
+            if (invoice.Length > 4096 || !invoice.StartsWith(net.Bolt11Prefix, StringComparison.OrdinalIgnoreCase))
+                return Error($"{net.Name} BOLT11 invoice ({net.Bolt11Prefix}...) required");
+            if (!BOLT11PaymentRequest.TryParse(invoice, out var decoded, net.NBitcoinNetwork) ||
+                decoded is null || decoded.Prefix != net.Bolt11Prefix || decoded.PaymentHash is null ||
+                !decoded.VerifySignature())
                 return Error("Invalid invoice");
             if (decoded.ExpiryDate <= (clock ?? TimeProvider.System).GetUtcNow())
-                return Error("Expected an unexpired regtest invoice");
-            var amount = decoded.MinimumAmount.MilliSatoshi;
-            if (!AllowedAmount(amount)) return Error("Expected 1000 to 5000 whole sats");
+                return Error($"Expected an unexpired {net.Name} invoice");
+            var amountMsat = decoded.MinimumAmount.MilliSatoshi;
+            if (!AllowedAmount(amountMsat, minSat, maxTxSat))
+                return Error($"Expected {minSat:N0} to {maxTxSat:N0} whole sats");
             var hash = decoded.PaymentHash.ToString();
-            var rejection = store.Reserve(challenge, hash, amount / 1000);
+            var rejection = store.Reserve(challenge, hash, amountMsat / 1_000, minSat, maxTxSat, maxDaySat);
             if (rejection != null) return Error(rejection);
 
             try
@@ -82,9 +112,17 @@ internal static class Issuer
             store.MarkSubmitted(hash);
             return Results.Json(new { status = "OK" });
         });
+
+        if (rateLimitPerMinute > 0)
+        {
+            cardRoute.RequireRateLimiting("card");
+            callbackRoute.RequireRateLimiting("card");
+        }
         return app;
     }
 
-    internal static bool AllowedAmount(long msat) => msat is >= MinMsat and <= MaxMsat && msat % 1000 == 0;
+    internal static bool AllowedAmount(long msat, long minSat = 1_000, long maxSat = 5_000) =>
+        msat >= minSat * 1_000 && msat <= maxSat * 1_000 && msat % 1_000 == 0;
+
     private static IResult Error(string reason) => Results.Json(new { status = "ERROR", reason });
 }
