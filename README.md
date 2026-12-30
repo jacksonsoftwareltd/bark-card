@@ -141,6 +141,11 @@ dotnet test tests/BarkCard.Tests.csproj -c Release --no-restore
 No hardware or running wallet needed. Tests cover [NXP's example tap](https://www.nxp.com/docs/en/application-note/AN12196.pdf),
 Bolt Card Programmer 0.7.0 requests, invoice limits, replay protection and late settlement.
 
+## Contributing and security
+
+Contributions are welcome via pull requests - see [CONTRIBUTING.md](CONTRIBUTING.md).
+To report a vulnerability privately, see [SECURITY.md](SECURITY.md).
+
 ## Licence
 
 [MIT](LICENSE)
