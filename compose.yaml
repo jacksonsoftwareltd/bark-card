@@ -1,0 +1,20 @@
+name: bark-card-regtest
+services:
+  barkd:
+    image: secondark/bark:0.9.3
+    entrypoint: [barkd]
+    command: [--host, 0.0.0.0, --port, '3000', --no-ui, --no-logfile, --quiet]
+    ports:
+      - 127.0.0.1:3089:3000
+    volumes:
+      - wallet:/root
+    logging:
+      driver: none
+
+volumes:
+  wallet:
+
+networks:
+  default:
+    external: true
+    name: ${REGTEST_NETWORK:-ark-regtest_default}

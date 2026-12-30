@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.state/
+.env
+bin/
+obj/
+TestResults/
+.vs/
+.idea/
+*.user
